@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Code Review Assistant</title>
+<style>
+  :root { --navy:#1e2761; --ink:#1f2433; --muted:#6b7186; --line:#e3e6f0;
+          --bg:#f5f6fa; --card:#fff; --green:#2c7a3f; --red:#b3261e;
+          --amber:#9a6a00; --blue:#2f5bd3; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,"Segoe UI",Roboto,sans-serif;
+         background:var(--bg); color:var(--ink); font-size:14px; }
+  header { background:var(--navy); color:#fff; padding:18px 28px; }
+  header h1 { margin:0; font-size:20px; font-weight:600; }
+  header p { margin:4px 0 0; color:#c9d0ee; font-size:13px; }
+  main { padding:22px 28px; max-width:1400px; margin:0 auto; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr));
+           gap:12px; margin-bottom:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card .label { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .card .value { font-size:26px; font-weight:700; margin-top:4px; }
+  .card .sub { font-size:12px; color:var(--muted); margin-top:2px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px;
+           padding:16px; margin-bottom:20px; }
+  .panel h2 { margin:0 0 12px; font-size:15px; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.05em;
+       color:var(--muted); padding:8px 10px; border-bottom:1px solid var(--line); }
+  td { padding:8px 10px; border-bottom:1px solid var(--line); }
+  tbody tr.click:hover { background:#f0f3ff; cursor:pointer; }
+  tbody tr.sel { background:#e6ecff; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:99px; font-size:12px; font-weight:600; }
+  .real { background:#fdecea; color:var(--red); }
+  .decoy { background:#e7f4ea; color:var(--green); }
+  .other, .none { background:#eef0f5; color:var(--muted); }
+  .v-real { background:#fff1e0; color:var(--amber); }
+  .v-false { background:#e7eefc; color:var(--blue); }
+  .v-unsure { background:#eef0f5; color:var(--muted); }
+  .filters { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+  select { padding:7px 9px; border:1px solid var(--line); border-radius:7px; background:#fff; font-size:13px; }
+  .count { color:var(--muted); font-size:13px; align-self:center; margin-left:auto; }
+  .split { display:grid; grid-template-columns:1.4fr 1fr; gap:20px; }
+  @media (max-width:1100px) { .split { grid-template-columns:1fr; } }
+  .scroll { max-height:560px; overflow:auto; }
+  pre { margin:0; font-family:Consolas,Menlo,monospace; font-size:12px; background:#0f1629;
+        color:#d6dcf0; border-radius:8px; padding:10px 0; overflow-x:auto; }
+  .ln { display:block; padding:0 12px; white-space:pre; }
+  .ln.hit { background:#5a1a1a; color:#fff; }
+  .ln .n { color:#6c7699; display:inline-block; width:38px; }
+  .detail h3 { margin:0 0 4px; font-size:15px; }
+  .detail .meta { color:var(--muted); font-size:12px; margin-bottom:12px; }
+  .run { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-top:10px; }
+  .run .reason { margin-top:6px; font-size:13px; }
+  .empty { color:var(--muted); padding:24px; text-align:center; }
+  .ai-bar { display:flex; gap:12px; flex-wrap:wrap; }
+  .ai-bar .card { flex:1; min-width:150px; }
+  .good { color:var(--green); } .bad { color:var(--red); }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI Code Review Assistant</h1>
+  <p>Semgrep findings on the OWASP Benchmark, checked against known answers</p>
+</header>
+<main>
+  <div class="cards" id="cards"></div>
+
+  <div class="panel">
+    <h2>AI triage results</h2>
+    <div class="filters"><select id="runPick"></select></div>
+    <div class="ai-bar" id="aiBar"><div class="empty">No triage runs yet.</div></div>
+  </div>
+
+  <div class="panel">
+    <h2>Semgrep alone, by category (baseline, no AI)</h2>
+    <table>
+      <thead><tr><th>Category</th><th class="num">Found real</th><th class="num">False alarms</th>
+      <th class="num">Missed</th><th class="num">Precision</th><th class="num">Recall</th></tr></thead>
+      <tbody id="catBody"></tbody>
+    </table>
+  </div>
+
+  <div class="split">
+    <div class="panel">
+      <h2>Findings</h2>
+      <div class="filters">
+        <select id="fCat"><option value="">All categories</option></select>
+        <select id="fTruth">
+          <option value="">Real and decoy</option>
+          <option value="real">Real bugs only</option>
+          <option value="decoy">Decoys only</option>
+        </select>
+        <select id="fVerdict">
+          <option value="">Any AI verdict</option>
+          <option value="real">AI said real</option>
+          <option value="false">AI said false</option>
+          <option value="none">Not triaged</option>
+        </select>
+        <span class="count" id="count"></span>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Test</th><th>Category</th><th class="num">Line</th>
+          <th>Truth</th><th>AI</th><th class="num">Conf</th></tr></thead>
+          <tbody id="findBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel detail" id="detail">
+      <div class="empty">Click a finding to see the code and the AI's reasoning.</div>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let currentRun = "";
+let selectedId = null;
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g,
+  (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(url + " -> " + r.status);
+  return r.json();
+}
+
+function card(label, value, sub) {
+  return `<div class="card"><div class="label">${label}</div>
+          <div class="value">${value}</div><div class="sub">${sub || ""}</div></div>`;
+}
+
+async function loadSummary() {
+  const s = await getJSON("/api/summary");
+  const b = s.baseline;
+  $("cards").innerHTML =
+    card("Findings", s.findings.toLocaleString(), "from Semgrep") +
+    card("Labelled cases", s.labelled_cases.toLocaleString(),
+         `${s.real_cases} real, ${s.labelled_cases - s.real_cases} decoys`) +
+    card("Precision", b.precision.toFixed(3), "baseline, no AI") +
+    card("Recall", b.recall.toFixed(3), "baseline, no AI") +
+    card("F1", b.f1.toFixed(3), "baseline, no AI") +
+    card("AI decisions", s.triaged.toLocaleString(), `${s.runs.length} run(s)`);
+
+  $("catBody").innerHTML = s.categories.map((c) => `
+    <tr><td>${esc(c.category)}</td><td class="num">${c.tp}</td>
+    <td class="num">${c.fp}</td><td class="num">${c.fn}</td>
+    <td class="num">${c.precision.toFixed(3)}</td>
+    <td class="num">${c.recall.toFixed(3)}</td></tr>`).join("");
+
+  $("fCat").innerHTML = '<option value="">All categories</option>' +
+    s.categories.map((c) => `<option>${esc(c.category)}</option>`).join("");
+
+  if (s.runs.length) {
+    $("runPick").innerHTML = s.runs.map((r) => `<option>${esc(r)}</option>`).join("");
+    currentRun = s.runs[s.runs.length - 1];
+    $("runPick").value = currentRun;
+    loadRun();
+  } else {
+    $("runPick").style.display = "none";
+  }
+}
+
+async function loadRun() {
+  if (!currentRun) return;
+  const r = await getJSON("/api/run/" + encodeURIComponent(currentRun));
+  if (!r.total) { $("aiBar").innerHTML = '<div class="empty">This run has no matched findings.</div>'; return; }
+  const decoys = r.decoys_caught + r.decoys_missed;
+  const reals = r.real_kept + r.real_lost;
+  $("aiBar").innerHTML =
+    card("Decoys caught", `<span class="good">${r.decoys_caught}</span> / ${decoys}`, "false alarms the AI removed") +
+    card("Decoys missed", r.decoys_missed, "false alarms left in") +
+    card("Real bugs kept", `${r.real_kept} / ${reals}`, "correctly left visible") +
+    card("Real bugs lost", `<span class="bad">${r.real_lost}</span>`, "hidden by mistake — the dangerous number");
+}
+
+async function loadFindings() {
+  const p = new URLSearchParams();
+  if ($("fCat").value) p.set("category", $("fCat").value);
+  if ($("fTruth").value) p.set("truth", $("fTruth").value);
+  if ($("fVerdict").value) p.set("verdict", $("fVerdict").value);
+  if (currentRun) p.set("run", currentRun);
+  p.set("limit", "300");
+  const d = await getJSON("/api/findings?" + p.toString());
+  $("count").textContent = `${d.total.toLocaleString()} findings` +
+    (d.total > d.rows.length ? ` (showing ${d.rows.length})` : "");
+  $("findBody").innerHTML = d.rows.map((r) => `
+    <tr class="click ${r.id === selectedId ? "sel" : ""}" data-id="${r.id}">
+      <td>${esc(r.test)}</td><td>${esc(r.category)}</td>
+      <td class="num">${r.line}</td>
+      <td><span class="pill ${esc(r.truth)}">${esc(r.truth)}</span></td>
+      <td>${r.verdict ? `<span class="pill v-${esc(r.verdict)}">${esc(r.verdict)}</span>` : "—"}</td>
+      <td class="num">${r.confidence ?? "—"}</td>
+    </tr>`).join("") || '<tr><td colspan="6" class="empty">No findings match.</td></tr>';
+  document.querySelectorAll("#findBody tr.click").forEach((tr) =>
+    tr.addEventListener("click", () => showDetail(Number(tr.dataset.id))));
+}
+
+async function showDetail(id) {
+  selectedId = id;
+  document.querySelectorAll("#findBody tr").forEach((tr) =>
+    tr.classList.toggle("sel", Number(tr.dataset.id) === id));
+  const q = currentRun ? "?run=" + encodeURIComponent(currentRun) : "";
+  const f = await getJSON(`/api/finding/${id}${q}`);
+  const code = f.code.length
+    ? `<pre>${f.code.map((l) =>
+        `<span class="ln ${l.hit ? "hit" : ""}"><span class="n">${l.n}</span>${esc(l.text)}</span>`).join("")}</pre>`
+    : '<div class="empty">Source file not available.</div>';
+  const runs = f.triages.length
+    ? f.triages.map((t) => `
+        <div class="run"><strong>${esc(t.run)}</strong> &nbsp;
+          <span class="pill v-${esc(t.verdict)}">${esc(t.verdict)}</span>
+          &nbsp; confidence ${t.confidence}
+          <div class="reason">${esc(t.reason)}</div></div>`).join("")
+    : '<div class="empty">The AI has not looked at this finding yet.</div>';
+  $("detail").innerHTML = `
+    <h3>${esc(f.test)} &nbsp;<span class="pill ${esc(f.truth)}">truth: ${esc(f.truth)}</span></h3>
+    <div class="meta">${esc(f.rule)} · ${esc(f.category)} · line ${f.line} · ${esc(f.severity)}</div>
+    ${code}
+    <h2 style="margin-top:16px">What the AI said</h2>
+    ${runs}`;
+}
+
+$("runPick").addEventListener("change", (e) => { currentRun = e.target.value; loadRun(); loadFindings(); });
+["fCat", "fTruth", "fVerdict"].forEach((id) => $(id).addEventListener("change", loadFindings));
+
+loadSummary().then(loadFindings).catch((e) => {
+  document.querySelector("main").innerHTML =
+    `<div class="panel empty">Could not load data: ${esc(e.message)}<br>
+     Is Docker running, and did you start the API from the backend folder?</div>`;
+});
+</script>
+</body>
+</html>
